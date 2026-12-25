@@ -403,6 +403,7 @@ export async function getCustomSources(db: SQLiteDatabase): Promise<CustomSource
     version: string;
     description: string;
     script_code: string;
+    source_url: string | null;
     enabled: number;
     priority: number;
     sources_json: string;
@@ -415,6 +416,7 @@ export async function getCustomSources(db: SQLiteDatabase): Promise<CustomSource
     version: r.version,
     description: r.description,
     scriptCode: r.script_code,
+    sourceUrl: r.source_url ?? undefined,
     enabled: r.enabled === 1,
     priority: r.priority ?? 0,
     sourcesJson: r.sources_json,
@@ -424,13 +426,14 @@ export async function getCustomSources(db: SQLiteDatabase): Promise<CustomSource
 
 export async function saveCustomSource(db: SQLiteDatabase, src: CustomSourceItem): Promise<void> {
   await db.runAsync(
-    `INSERT OR REPLACE INTO custom_sources (id, name, version, description, script_code, enabled, priority, sources_json, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR REPLACE INTO custom_sources (id, name, version, description, script_code, source_url, enabled, priority, sources_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     src.id,
     src.name,
     src.version,
     src.description,
     src.scriptCode,
+    src.sourceUrl ?? null,
     src.enabled ? 1 : 0,
     src.priority ?? 0,
     src.sourcesJson,

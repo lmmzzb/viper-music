@@ -68,6 +68,7 @@ export interface CustomSourceItem {
   version: string;
   description: string;
   scriptCode: string;
+  sourceUrl?: string;
   enabled: boolean;
   priority: number;
   sourcesJson: string;

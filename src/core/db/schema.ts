@@ -16,7 +16,7 @@ export async function initializeDatabase(db: SQLiteDatabase): Promise<void> {
   if (!versionRow) {
     throw new Error('Could not read SQLite user_version');
   }
-  if (versionRow.user_version >= 3) {
+  if (versionRow.user_version >= 4) {
     return;
   }
 
@@ -97,6 +97,7 @@ export async function initializeDatabase(db: SQLiteDatabase): Promise<void> {
         version TEXT NOT NULL DEFAULT '1.0.0',
         description TEXT NOT NULL DEFAULT '',
         script_code TEXT NOT NULL,
+        source_url TEXT,
         enabled INTEGER NOT NULL DEFAULT 1,
         priority INTEGER NOT NULL DEFAULT 0,
         sources_json TEXT NOT NULL DEFAULT '{}',
@@ -137,6 +138,10 @@ export async function initializeDatabase(db: SQLiteDatabase): Promise<void> {
       );
     }
 
-    await db.execAsync('PRAGMA user_version = 3');
+    if (versionRow.user_version >= 1 && versionRow.user_version < 4) {
+      await db.execAsync('ALTER TABLE custom_sources ADD COLUMN source_url TEXT');
+    }
+
+    await db.execAsync('PRAGMA user_version = 4');
   });
 }

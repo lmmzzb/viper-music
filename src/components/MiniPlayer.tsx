@@ -12,8 +12,11 @@ export function MiniPlayer() {
   const playbackState = usePlayerStore((s) => s.playbackState);
   const positionMs = usePlayerStore((s) => s.positionMs);
   const durationMs = usePlayerStore((s) => s.durationMs);
+  const resolvingTrackTitle = usePlayerStore((s) => s.resolvingTrackTitle);
+  const errorMessage = usePlayerStore((s) => s.errorMessage);
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const playNext = usePlayerStore((s) => s.playNext);
+  const clearError = usePlayerStore((s) => s.clearError);
   const favoriteIds = useLibraryStore((s) => s.favoriteIds);
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
 
@@ -41,9 +44,25 @@ export function MiniPlayer() {
           <Text numberOfLines={1} style={styles.title}>
             {currentTrack.title}
           </Text>
-          <Text numberOfLines={1} style={styles.artist}>
-            {playbackState === 'loading' ? '正在加载缓冲...' : currentTrack.artist}
-          </Text>
+          {resolvingTrackTitle ? (
+            <Text numberOfLines={1} style={[styles.artist, { color: Palette.cyan }]}>
+              正在解析: {resolvingTrackTitle}...
+            </Text>
+          ) : errorMessage ? (
+            <Pressable
+              onPress={(e) => {
+                e.stopPropagation();
+                clearError();
+              }}>
+              <Text numberOfLines={1} style={[styles.artist, { color: Palette.danger }]}>
+                {errorMessage}
+              </Text>
+            </Pressable>
+          ) : (
+            <Text numberOfLines={1} style={styles.artist}>
+              {playbackState === 'loading' ? '正在加载缓冲...' : currentTrack.artist}
+            </Text>
+          )}
         </View>
 
         <Pressable

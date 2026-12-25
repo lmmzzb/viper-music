@@ -93,7 +93,12 @@ interface LibraryState {
   recordHistory: (track: TrackItem) => Promise<void>;
   importLocalAudioFiles: () => Promise<TrackItem[]>;
 
-  saveCustomSourceScript: (scriptCode: string, existingId?: string) => Promise<CustomSourceItem>;
+  saveCustomSourceScript: (
+    scriptCode: string,
+    existingId?: string,
+    sourceUrl?: string
+  ) => Promise<CustomSourceItem>;
+  importCustomSourceFromUrl: (url: string, existingId?: string) => Promise<CustomSourceItem>;
   importCustomSourceFiles: () => Promise<{ imported: CustomSourceItem[]; failed: string[] }>;
   scanDocumentsSources: () => Promise<{
     imported: number;
@@ -369,7 +374,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     return imported;
   },
 
-  async saveCustomSourceScript(scriptCode, existingId) {
+  async saveCustomSourceScript(scriptCode, existingId, sourceUrl) {
     const db = get().db;
     if (!db) throw new Error('数据库尚未初始化完成，请稍等片刻再试');
     const meta = parseScriptMetadata(scriptCode);
@@ -384,6 +389,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       version: meta.version,
       description: meta.description,
       scriptCode,
+      sourceUrl: sourceUrl ?? existing?.sourceUrl,
       enabled: existing?.enabled ?? true,
       priority: nextPriority,
       sourcesJson: '{}',
@@ -396,6 +402,60 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const customSources = await repo.getCustomSources(db);
     set({ customSources });
     return item;
+  },
+
+  async importCustomSourceFromUrl(rawUrl, existingId) {
+    const url = rawUrl.trim();
+    if (!/^https?:\/\/\S+$/i.test(url)) {
+      throw new Error('请输入有效的 http:// 或 https:// 脚本直链地址');
+    }
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 15_000) : undefined;
+
+    let code = '';
+    try {
+      const resp = await fetch(url, {
+        headers: {
+          Accept: 'text/javascript, application/javascript, text/plain, */*',
+        },
+        signal: controller?.signal,
+      });
+      if (!resp.ok) {
+        throw new Error(`远端返回 HTTP ${resp.status}`);
+      }
+      code = await resp.text();
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new Error('拉取脚本超时（15 秒），请检查网络或代理地址');
+      }
+      if (
+        Platform.OS === 'web' &&
+        err instanceof Error &&
+        /failed to fetch/i.test(err.message)
+      ) {
+        throw new Error(
+          '浏览器跨域拦截 (CORS) 无法直接拉取该链接，请在 iPhone 真机导入，或下载为 .js 文件后批量导入'
+        );
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    const trimmed = code.trim();
+    if (!trimmed) {
+      throw new Error('链接返回内容为空');
+    }
+    if (/^<!doctype\s+html|^<html[\s>]/i.test(trimmed)) {
+      throw new Error('链接返回的是网页 HTML 而非 .js 脚本内容，请确认填写的是 Raw 直链地址');
+    }
+
+    const matchedByUrl = existingId
+      ? get().customSources.find((s) => s.id === existingId)
+      : get().customSources.find((s) => s.sourceUrl === url);
+
+    return get().saveCustomSourceScript(code, matchedByUrl?.id ?? existingId, url);
   },
 
   async importCustomSourceFiles() {

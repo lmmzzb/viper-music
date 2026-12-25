@@ -42,6 +42,7 @@ export default function SettingsScreen() {
     webDavConfig,
     sandboxLogs,
     saveCustomSourceScript,
+    importCustomSourceFromUrl,
     importCustomSourceFiles,
     scanDocumentsSources,
     moveCustomSourcePriority,
@@ -66,6 +67,8 @@ export default function SettingsScreen() {
 
   const [scriptEditorOpen, setScriptEditorOpen] = useState(false);
   const [scriptText, setScriptText] = useState(SAMPLE_LX_SOURCE_SCRIPT);
+  const [sourceUrlDraft, setSourceUrlDraft] = useState('');
+  const [urlImporting, setUrlImporting] = useState(false);
   const [cacheBytes, setCacheBytes] = useState(() => ViperAudio.getCacheSizeBytes());
   const [syncing, setSyncing] = useState(false);
   const [navBusy, setNavBusy] = useState(false);
@@ -98,6 +101,31 @@ export default function SettingsScreen() {
       setImportError(msg);
       appendSandboxLog('import', `保存脚本失败: ${msg}`);
       showNotice('导入失败', msg);
+    }
+  };
+
+  const handleImportFromUrl = async (targetUrl?: string, existingId?: string) => {
+    const url = (targetUrl ?? sourceUrlDraft).trim();
+    if (!url) {
+      showNotice('提示', '请先粘贴音源脚本的 http/https 直链地址');
+      return;
+    }
+    setImportError(null);
+    setUrlImporting(true);
+    try {
+      const saved = await importCustomSourceFromUrl(url, existingId);
+      if (!existingId) setSourceUrlDraft('');
+      showNotice(
+        existingId ? '脚本已更新' : '链接导入成功',
+        `已加载「${saved.name} (${saved.version})」\n${formatDeclaredSources(saved.sourcesJson)}`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setImportError(msg);
+      appendSandboxLog('import-url', `链接导入失败: ${msg}`);
+      showNotice('导入失败', msg);
+    } finally {
+      setUrlImporting(false);
     }
   };
 
@@ -333,6 +361,27 @@ export default function SettingsScreen() {
             iPhone 真机可将 .js 脚本放入「文件」App → ViPER Music → sources 目录一次，App 启动会自动挂载，覆盖重签不会丢失。
           </Text>
 
+          <View style={styles.btnRow}>
+            <TextInput
+              value={sourceUrlDraft}
+              onChangeText={setSourceUrlDraft}
+              placeholder="粘贴 .js 脚本链接（https://example.com/source.js）"
+              placeholderTextColor={Palette.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={[styles.input, { flex: 1 }]}
+            />
+            <Pressable
+              disabled={urlImporting}
+              onPress={() => void handleImportFromUrl()}
+              style={styles.primaryBtn}>
+              <Ionicons name="cloud-download-outline" size={16} color={Palette.bg} />
+              <Text style={styles.primaryBtnText}>
+                {urlImporting ? '拉取中...' : '从链接导入'}
+              </Text>
+            </Pressable>
+          </View>
+
           {customSources.length > 0 && (
             <View style={styles.btnRow}>
               <Pressable
@@ -382,9 +431,18 @@ export default function SettingsScreen() {
                   {src.name} <Text style={styles.versionTag}>{src.version}</Text>
                 </Text>
                 <Text numberOfLines={1} style={styles.sourceDesc}>
-                  {formatDeclaredSources(src.sourcesJson)} · {src.description}
+                  {formatDeclaredSources(src.sourcesJson)}
+                  {src.sourceUrl ? ' · 链接订阅' : ''} · {src.description}
                 </Text>
               </View>
+              {src.sourceUrl ? (
+                <Pressable
+                  hitSlop={8}
+                  disabled={urlImporting}
+                  onPress={() => void handleImportFromUrl(src.sourceUrl, src.id)}>
+                  <Ionicons name="refresh-outline" size={18} color={Palette.cyan} />
+                </Pressable>
+              ) : null}
               <Switch
                 value={src.enabled}
                 onValueChange={() => void toggleCustomSource(src.id)}

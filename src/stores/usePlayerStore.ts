@@ -24,6 +24,7 @@ interface PlayerState {
   lyrics: LrcLine[];
   activeLyricIndex: number;
   resolvedBy: string | null;
+  resolvingTrackTitle: string | null;
   activeAttemptKey: string | null;
   failedAttemptKeys: string[];
   failoverCount: number;
@@ -53,6 +54,7 @@ interface PlayerState {
 let listenersBound = false;
 let sleepTimerHandle: ReturnType<typeof setTimeout> | null = null;
 let playRequestSeq = 0;
+let suppressIdleUntil = 0;
 
 export const usePlayerStore = create<PlayerState>((set, get) => ({
   queue: [],
@@ -67,6 +69,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   lyrics: [],
   activeLyricIndex: -1,
   resolvedBy: null,
+  resolvingTrackTitle: null,
   activeAttemptKey: null,
   failedAttemptKeys: [],
   failoverCount: 0,
@@ -78,11 +81,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     listenersBound = true;
 
     ViperAudio.addListener('onPlaybackState', ({ state }) => {
+      if (state === 'idle' && Date.now() < suppressIdleUntil) {
+        return;
+      }
       set({ playbackState: state });
     });
 
     ViperAudio.addListener('onProgress', ({ positionMs, durationMs, bufferedRatio }) => {
-      const lyrics = get().lyrics;
+      const { lyrics, playbackState } = get();
+      if (playbackState === 'error' || playbackState === 'idle') return;
       const activeLyricIndex = findActiveLrcIndex(lyrics, positionMs);
       set({
         positionMs,
@@ -145,7 +152,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         }
       }
 
-      set({ playbackState: 'error', errorMessage: errMsg });
+      suppressIdleUntil = Date.now() + 300;
+      ViperAudio.stop();
+      set({
+        playbackState: 'error',
+        positionMs: 0,
+        resolvedBy: null,
+        resolvingTrackTitle: null,
+        errorMessage: `无法播放「${currentTrack?.title ?? ''}」: ${errMsg}`,
+      });
     });
   },
 
@@ -153,61 +168,59 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     get().initListeners();
     const myPlaySeq = ++playRequestSeq;
 
-    let queue = get().queue;
-    let idx = queue.findIndex((t) => t.id === track.id);
-    if (newQueue && newQueue.length > 0) {
-      queue = newQueue;
-      idx = queue.findIndex((t) => t.id === track.id);
-      if (idx < 0) {
-        queue = [track, ...queue];
-        idx = 0;
-      }
-    } else if (idx < 0) {
-      queue = [track, ...queue];
-      idx = 0;
-    }
-
-    const isInternalFailover = isFailoverRetry && get().currentTrack?.id === track.id;
-
-    set({
-      queue,
-      currentIndex: idx,
-      currentTrack: track,
-      playbackState: 'loading',
-      positionMs: startMs,
-      durationMs: track.durationMs || 0,
-      bufferedRatio: 0,
-      lyrics: isInternalFailover ? get().lyrics : parseLrcText(track.lyric),
-      activeLyricIndex: isInternalFailover ? get().activeLyricIndex : -1,
-      resolvedBy: null,
-      activeAttemptKey: null,
-      failedAttemptKeys: isInternalFailover ? get().failedAttemptKeys : [],
-      failoverCount: isInternalFailover ? get().failoverCount : 0,
-      errorMessage: null,
-    });
+    const prevState = get();
+    const isInternalFailover = isFailoverRetry && prevState.currentTrack?.id === track.id;
+    const preserveCurrentPlayback =
+      !isInternalFailover &&
+      Boolean(prevState.currentTrack) &&
+      prevState.currentTrack?.id !== track.id &&
+      (prevState.playbackState === 'playing' || prevState.playbackState === 'paused');
 
     const lib = useLibraryStore.getState();
-    if (!isInternalFailover) {
-      void lib.recordHistory(track);
 
-      // Fetch lyric asynchronously without blocking audio start
-      void resolveTrackLyric(
-        track,
-        lib.customSources,
-        lib.backendConfig,
-        lib.navidromeConfig
-      ).then(({ lyric, tlyric }) => {
-        if (get().currentTrack?.id !== track.id || !lyric) return;
-        const parsed = parseLrcText(lyric, tlyric);
-        set({
-          lyrics: parsed,
-          activeLyricIndex: findActiveLrcIndex(parsed, get().positionMs),
-        });
+    const applyTargetQueueState = (resolvedBy: string | null, attemptKey: string | null) => {
+      let nextQueue = get().queue;
+      let idx = nextQueue.findIndex((t) => t.id === track.id);
+      if (newQueue && newQueue.length > 0) {
+        nextQueue = newQueue;
+        idx = nextQueue.findIndex((t) => t.id === track.id);
+        if (idx < 0) {
+          nextQueue = [track, ...nextQueue];
+          idx = 0;
+        }
+      } else if (idx < 0) {
+        nextQueue = [track, ...nextQueue];
+        idx = 0;
+      }
+
+      set({
+        queue: nextQueue,
+        currentIndex: idx,
+        currentTrack: track,
+        playbackState: 'loading',
+        positionMs: startMs,
+        durationMs: track.durationMs || 0,
+        bufferedRatio: 0,
+        lyrics: isInternalFailover ? get().lyrics : parseLrcText(track.lyric),
+        activeLyricIndex: isInternalFailover ? get().activeLyricIndex : -1,
+        resolvedBy,
+        resolvingTrackTitle: null,
+        activeAttemptKey: attemptKey,
+        failedAttemptKeys: isInternalFailover ? get().failedAttemptKeys : [],
+        failoverCount: isInternalFailover ? get().failoverCount : 0,
+        errorMessage: null,
       });
+    };
+
+    if (preserveCurrentPlayback) {
+      // Keep current song playing smoothly until the new track resolves cleanly
+      set({ resolvingTrackTitle: track.title, errorMessage: null });
+    } else {
+      applyTargetQueueState(null, null);
     }
 
     try {
-      const skipSet = new Set(get().failedAttemptKeys);
+      const skipSet = isInternalFailover ? new Set(get().failedAttemptKeys) : undefined;
       const stream = await resolvePlayableStream(
         track,
         get().preferredQuality,
@@ -217,14 +230,40 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         lib.navidromeConfig,
         skipSet
       );
-      if (myPlaySeq !== playRequestSeq || get().currentTrack?.id !== track.id) return;
+      if (myPlaySeq !== playRequestSeq) return;
+      if (preserveCurrentPlayback) {
+        applyTargetQueueState(stream.resolvedBy ?? null, stream.attemptKey ?? null);
+      } else {
+        if (get().currentTrack?.id !== track.id) return;
+        set({
+          resolvedBy: stream.resolvedBy ?? null,
+          resolvingTrackTitle: null,
+          activeAttemptKey: stream.attemptKey ?? null,
+        });
+      }
+
+      if (!isInternalFailover) {
+        void lib.recordHistory(track);
+
+        // Fetch lyric asynchronously without blocking audio start
+        void resolveTrackLyric(
+          track,
+          lib.customSources,
+          lib.backendConfig,
+          lib.navidromeConfig
+        ).then(({ lyric, tlyric }) => {
+          if (get().currentTrack?.id !== track.id || !lyric) return;
+          const parsed = parseLrcText(lyric, tlyric);
+          set({
+            lyrics: parsed,
+            activeLyricIndex: findActiveLrcIndex(parsed, get().positionMs),
+          });
+        });
+      }
+
       if (__DEV__) {
         console.log('[ViPER Play]', track.title, '->', stream.resolvedBy, stream.url.slice(0, 80));
       }
-      set({
-        resolvedBy: stream.resolvedBy ?? null,
-        activeAttemptKey: stream.attemptKey ?? null,
-      });
 
       const cacheSuffix = stream.attemptKey
         ? stream.attemptKey.replace(/[^a-zA-Z0-9_-]/g, '_')
@@ -247,8 +286,20 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       if (__DEV__) {
         console.warn('[ViPER Play Error]', msg);
       }
+      if (preserveCurrentPlayback) {
+        // Keep playing the previous song with accurate metadata and notify unsupported switch
+        set({
+          resolvingTrackTitle: null,
+          errorMessage: `不支持切换到「${track.title}」: ${msg}`,
+        });
+        return;
+      }
+      suppressIdleUntil = Date.now() + 300;
+      ViperAudio.stop();
       set({
         playbackState: 'error',
+        positionMs: 0,
+        resolvingTrackTitle: null,
         errorMessage: msg,
       });
     }
