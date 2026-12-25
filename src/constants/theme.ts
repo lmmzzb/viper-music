@@ -1,40 +1,45 @@
-/**
- * Below are the colors that are used in the app. The colors are defined in the light and dark mode.
- * There are many other ways to style your app. For example, [Nativewind](https://www.nativewind.dev/), [Tamagui](https://tamagui.dev/), [unistyles](https://unistyl.es/), etc.
- */
-
-import '@/global.css';
-
 import { Platform } from 'react-native';
+
+export const Palette = {
+  bg: '#090B10',
+  surface: '#121620',
+  surfaceElevated: '#1A2030',
+  surfaceGlass: 'rgba(20, 25, 38, 0.92)',
+  border: '#252C3F',
+  text: '#F3F6FC',
+  textSecondary: '#8F9BB3',
+  textMuted: '#5D6982',
+  accent: '#00E5A3',
+  accentDim: 'rgba(0, 229, 163, 0.14)',
+  cyan: '#19D3FF',
+  danger: '#FF5C7A',
+  warning: '#FFB547',
+} as const;
 
 export const Colors = {
   light: {
-    text: '#000000',
-    background: '#ffffff',
-    backgroundElement: '#F0F0F3',
-    backgroundSelected: '#E0E1E6',
-    textSecondary: '#60646C',
+    text: Palette.text,
+    background: Palette.bg,
+    backgroundElement: Palette.surface,
+    backgroundSelected: Palette.surfaceElevated,
+    textSecondary: Palette.textSecondary,
   },
   dark: {
-    text: '#ffffff',
-    background: '#000000',
-    backgroundElement: '#212225',
-    backgroundSelected: '#2E3135',
-    textSecondary: '#B0B4BA',
+    text: Palette.text,
+    background: Palette.bg,
+    backgroundElement: Palette.surface,
+    backgroundSelected: Palette.surfaceElevated,
+    textSecondary: Palette.textSecondary,
   },
 } as const;
 
-export type ThemeColor = keyof typeof Colors.light & keyof typeof Colors.dark;
+export type ThemeColor = keyof typeof Colors.dark;
 
 export const Fonts = Platform.select({
   ios: {
-    /** iOS `UIFontDescriptorSystemDesignDefault` */
     sans: 'system-ui',
-    /** iOS `UIFontDescriptorSystemDesignSerif` */
     serif: 'ui-serif',
-    /** iOS `UIFontDescriptorSystemDesignRounded` */
     rounded: 'ui-rounded',
-    /** iOS `UIFontDescriptorSystemDesignMonospaced` */
     mono: 'ui-monospace',
   },
   default: {
@@ -44,10 +49,10 @@ export const Fonts = Platform.select({
     mono: 'monospace',
   },
   web: {
-    sans: 'var(--font-display)',
-    serif: 'var(--font-serif)',
-    rounded: 'var(--font-rounded)',
-    mono: 'var(--font-mono)',
+    sans: 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif',
+    serif: 'Georgia, serif',
+    rounded: 'ui-rounded, sans-serif',
+    mono: 'monospace',
   },
 });
 
@@ -61,5 +66,5 @@ export const Spacing = {
   six: 64,
 } as const;
 
-export const BottomTabInset = Platform.select({ ios: 50, android: 80 }) ?? 0;
-export const MaxContentWidth = 800;
+export const BottomTabInset = Platform.select({ ios: 56, android: 64, default: 56 });
+export const MaxContentWidth = 860;

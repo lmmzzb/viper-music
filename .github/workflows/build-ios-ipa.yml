@@ -1,0 +1,77 @@
+name: Build iOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: '构建类型: dev_client (连电脑Wi-Fi热更新调试) 或 release (脱离电脑独立自用)'
+        required: true
+        default: 'dev_client'
+        type: choice
+        options:
+          - dev_client
+          - release
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install NPM Dependencies
+        run: npm install
+
+      - name: Generate Native iOS Project (Expo Prebuild)
+        run: npx expo prebuild --platform ios --clean
+
+      - name: Install CocoaPods
+        working-directory: ios
+        run: pod install || pod install --repo-update
+
+      - name: Build Unsigned iOS Archive
+        working-directory: ios
+        env:
+          BUILD_TYPE: ${{ inputs.build_type }}
+        run: |
+          WORKSPACE=$(ls -d *.xcworkspace | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          if [ "$BUILD_TYPE" = "release" ]; then
+            CONFIGURATION="Release"
+          else
+            CONFIGURATION="Debug"
+          fi
+
+          echo "Building workspace=$WORKSPACE scheme=$SCHEME configuration=$CONFIGURATION"
+
+          xcodebuild -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -sdk iphoneos \
+            -configuration "$CONFIGURATION" \
+            CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            clean archive -archivePath build/App.xcarchive
+
+          mkdir -p build/Payload
+          cp -r build/App.xcarchive/Products/Applications/*.app build/Payload/
+          cd build
+          zip -r "../../viper-music-${BUILD_TYPE}-unsigned.ipa" Payload
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: viper-music-${{ inputs.build_type }}-unsigned-ipa
+          path: viper-music-${{ inputs.build_type }}-unsigned.ipa
+          retention-days: 14
