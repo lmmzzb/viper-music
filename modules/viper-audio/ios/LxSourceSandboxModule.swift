@@ -3,7 +3,7 @@ import ExpoModulesCore
 import Foundation
 import JavaScriptCore
 
-private final class ScriptContextRunner {
+private final class ScriptContextRunner: @unchecked Sendable {
   let scriptId: String
   let queue: DispatchQueue
   let context: JSContext

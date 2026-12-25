@@ -12,6 +12,10 @@ on:
           - dev_client
           - release
 
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-ios-ipa:
     runs-on: macos-latest

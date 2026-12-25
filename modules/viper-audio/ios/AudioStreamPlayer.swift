@@ -560,7 +560,7 @@ public final class AudioStreamPlayer: NSObject, @unchecked Sendable {
         }
 
         if outBuffer.frameLength > 0 {
-          _ = self.dspBridge.writePCMBuffer(outBuffer)
+          _ = self.dspBridge.write(outBuffer)
         }
       }
     }
@@ -658,7 +658,7 @@ public final class AudioStreamPlayer: NSObject, @unchecked Sendable {
     positionSeconds: Double,
     rate: Double
   ) {
-    var info: [String: Any] = [
+    let info: [String: Any] = [
       MPMediaItemPropertyTitle: title,
       MPMediaItemPropertyArtist: artist,
       MPMediaItemPropertyAlbumTitle: album,
@@ -666,7 +666,9 @@ public final class AudioStreamPlayer: NSObject, @unchecked Sendable {
       MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, positionSeconds),
       MPNowPlayingInfoPropertyPlaybackRate: rate,
     ]
+    stateLock.lock()
     currentNowPlayingInfo = info
+    stateLock.unlock()
     MPNowPlayingInfoCenter.default().nowPlayingInfo = info
 
     currentArtworkTask?.cancel()
@@ -690,22 +692,31 @@ public final class AudioStreamPlayer: NSObject, @unchecked Sendable {
 
   private func syncNowPlayingRate(_ rate: Double) {
     let posSec = Double(dspBridge.playedFrames()) / max(1.0, renderFormat.sampleRate)
+    stateLock.lock()
     currentNowPlayingInfo[MPNowPlayingInfoPropertyPlaybackRate] = rate
     currentNowPlayingInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] = posSec
-    MPNowPlayingInfoCenter.default().nowPlayingInfo = currentNowPlayingInfo
+    let snapshot = currentNowPlayingInfo
+    stateLock.unlock()
+    MPNowPlayingInfoCenter.default().nowPlayingInfo = snapshot
   }
 
   private func syncNowPlayingPosition(_ posSec: Double) {
+    stateLock.lock()
     currentNowPlayingInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] = posSec
-    MPNowPlayingInfoCenter.default().nowPlayingInfo = currentNowPlayingInfo
+    let snapshot = currentNowPlayingInfo
+    stateLock.unlock()
+    MPNowPlayingInfoCenter.default().nowPlayingInfo = snapshot
   }
 
   private func syncNowPlayingDurationAndRate(duration: Double, rate: Double) {
     let posSec = Double(dspBridge.playedFrames()) / max(1.0, renderFormat.sampleRate)
+    stateLock.lock()
     currentNowPlayingInfo[MPMediaItemPropertyPlaybackDuration] = duration
     currentNowPlayingInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] = posSec
     currentNowPlayingInfo[MPNowPlayingInfoPropertyPlaybackRate] = rate
-    MPNowPlayingInfoCenter.default().nowPlayingInfo = currentNowPlayingInfo
+    let snapshot = currentNowPlayingInfo
+    stateLock.unlock()
+    MPNowPlayingInfoCenter.default().nowPlayingInfo = snapshot
   }
 
   // MARK: - Notifications (Route Change & Interruptions)
