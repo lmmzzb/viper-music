@@ -13,7 +13,7 @@
 @implementation ViperDSPBridge {
   std::unique_ptr<viper::AudioRingBuffer> _ringBuffer;
   std::unique_ptr<viper::ViperEngineWrapper> _dspEngine;
-  std::atomic<int64_t> _playedFrames{0};
+  std::atomic<int64_t> _playedFrames;
   double _sampleRate;
   int _channels;
 }
@@ -21,6 +21,7 @@
 - (instancetype)initWithSampleRate:(double)sampleRate channels:(int)channels {
   self = [super init];
   if (self) {
+    _playedFrames.store(0, std::memory_order_relaxed);
     _sampleRate = sampleRate > 0 ? sampleRate : 48000.0;
     _channels = std::clamp(channels, 1, 2);
     // ~4 seconds capacity ring buffer for smooth playback without jitter
@@ -186,8 +187,9 @@
 - (BOOL)loadIrsFileAtPath:(NSString *)path {
   if (!_dspEngine || !path) return NO;
   NSString *cleanPath = [path hasPrefix:@"file://"] ? [[NSURL URLWithString:path] path] : path;
-  if (!cleanPath) return NO;
-  return _dspEngine->loadIrsFile(std::string([cleanPath UTF8String])) ? YES : NO;
+  const char *utf8 = cleanPath ? [cleanPath UTF8String] : nullptr;
+  if (!utf8) return NO;
+  return _dspEngine->loadIrsFile(std::string(utf8)) ? YES : NO;
 }
 
 - (void)unloadIrs {
