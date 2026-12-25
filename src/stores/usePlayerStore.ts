@@ -24,12 +24,19 @@ interface PlayerState {
   lyrics: LrcLine[];
   activeLyricIndex: number;
   resolvedBy: string | null;
+  activeAttemptKey: string | null;
+  failedAttemptKeys: string[];
+  failoverCount: number;
   errorMessage: string | null;
-  retriedExpiredUrl: boolean;
   sleepTimerEndAt: number | null;
 
   initListeners: () => void;
-  playTrack: (track: TrackItem, newQueue?: TrackItem[], startMs?: number) => Promise<void>;
+  playTrack: (
+    track: TrackItem,
+    newQueue?: TrackItem[],
+    startMs?: number,
+    isFailoverRetry?: boolean
+  ) => Promise<void>;
   togglePlayPause: () => void;
   playNext: (autoAdvance?: boolean) => Promise<void>;
   playPrevious: () => Promise<void>;
@@ -45,6 +52,7 @@ interface PlayerState {
 
 let listenersBound = false;
 let sleepTimerHandle: ReturnType<typeof setTimeout> | null = null;
+let playRequestSeq = 0;
 
 export const usePlayerStore = create<PlayerState>((set, get) => ({
   queue: [],
@@ -59,8 +67,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   lyrics: [],
   activeLyricIndex: -1,
   resolvedBy: null,
+  activeAttemptKey: null,
+  failedAttemptKeys: [],
+  failoverCount: 0,
   errorMessage: null,
-  retriedExpiredUrl: false,
   sleepTimerEndAt: null,
 
   initListeners() {
@@ -99,20 +109,49 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     });
 
     ViperAudio.addListener('onError', ({ code, message }) => {
-      const track = get().currentTrack;
-      const isHttpExpired =
-        code === 'HTTP_403' || code === 'HTTP_410' || code === 'HTTP_404' || code === 'HTTP_401';
-      if (track && isHttpExpired && !get().retriedExpiredUrl) {
-        set({ retriedExpiredUrl: true });
-        void get().playTrack(track, undefined, get().positionMs);
-        return;
+      const { currentTrack, activeAttemptKey, failedAttemptKeys, failoverCount, positionMs } = get();
+      const errMsg = `[${code}] ${message}`;
+      if (__DEV__) {
+        console.warn('[ViPER Native Error]', errMsg);
       }
-      set({ playbackState: 'error', errorMessage: `[${code}] ${message}` });
+      useLibraryStore.getState().appendSandboxLog('audio', errMsg);
+
+      const isRecoverableStreamError =
+        code.startsWith('HTTP_') ||
+        code === 'WEB_AUDIO_ERR' ||
+        code === 'DOWNLOAD_FAILED' ||
+        code === 'DECODE_OPEN' ||
+        code === 'EMPTY_BODY' ||
+        code === 'CONVERTER_INIT';
+
+      if (currentTrack && isRecoverableStreamError && failoverCount < 6) {
+        const nextFailed = activeAttemptKey && !failedAttemptKeys.includes(activeAttemptKey)
+          ? [...failedAttemptKeys, activeAttemptKey]
+          : failedAttemptKeys;
+
+        if (activeAttemptKey || failoverCount === 0) {
+          useLibraryStore
+            .getState()
+            .appendSandboxLog(
+              'failover',
+              `下载失败 (${code})，自动切换下一音源/音质候选 (#${failoverCount + 1})`
+            );
+          set({
+            failedAttemptKeys: nextFailed,
+            failoverCount: failoverCount + 1,
+          });
+          void get().playTrack(currentTrack, undefined, positionMs, true);
+          return;
+        }
+      }
+
+      set({ playbackState: 'error', errorMessage: errMsg });
     });
   },
 
-  async playTrack(track, newQueue, startMs = 0) {
+  async playTrack(track, newQueue, startMs = 0, isFailoverRetry = false) {
     get().initListeners();
+    const myPlaySeq = ++playRequestSeq;
 
     let queue = get().queue;
     let idx = queue.findIndex((t) => t.id === track.id);
@@ -128,6 +167,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       idx = 0;
     }
 
+    const isInternalFailover = isFailoverRetry && get().currentTrack?.id === track.id;
+
     set({
       queue,
       currentIndex: idx,
@@ -136,47 +177,63 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       positionMs: startMs,
       durationMs: track.durationMs || 0,
       bufferedRatio: 0,
-      lyrics: parseLrcText(track.lyric),
-      activeLyricIndex: -1,
+      lyrics: isInternalFailover ? get().lyrics : parseLrcText(track.lyric),
+      activeLyricIndex: isInternalFailover ? get().activeLyricIndex : -1,
       resolvedBy: null,
+      activeAttemptKey: null,
+      failedAttemptKeys: isInternalFailover ? get().failedAttemptKeys : [],
+      failoverCount: isInternalFailover ? get().failoverCount : 0,
       errorMessage: null,
-      retriedExpiredUrl: startMs > 0 ? get().retriedExpiredUrl : false,
     });
 
     const lib = useLibraryStore.getState();
-    void lib.recordHistory(track);
+    if (!isInternalFailover) {
+      void lib.recordHistory(track);
 
-    // Fetch lyric asynchronously without blocking audio start
-    void resolveTrackLyric(
-      track,
-      lib.customSources,
-      lib.backendConfig,
-      lib.navidromeConfig
-    ).then(({ lyric, tlyric }) => {
-      if (get().currentTrack?.id !== track.id || !lyric) return;
-      const parsed = parseLrcText(lyric, tlyric);
-      set({
-        lyrics: parsed,
-        activeLyricIndex: findActiveLrcIndex(parsed, get().positionMs),
+      // Fetch lyric asynchronously without blocking audio start
+      void resolveTrackLyric(
+        track,
+        lib.customSources,
+        lib.backendConfig,
+        lib.navidromeConfig
+      ).then(({ lyric, tlyric }) => {
+        if (get().currentTrack?.id !== track.id || !lyric) return;
+        const parsed = parseLrcText(lyric, tlyric);
+        set({
+          lyrics: parsed,
+          activeLyricIndex: findActiveLrcIndex(parsed, get().positionMs),
+        });
       });
-    });
+    }
 
     try {
+      const skipSet = new Set(get().failedAttemptKeys);
       const stream = await resolvePlayableStream(
         track,
         get().preferredQuality,
         lib.customSources,
         lib.backendConfig,
         (msg) => lib.appendSandboxLog('fallback', msg),
-        lib.navidromeConfig
+        lib.navidromeConfig,
+        skipSet
       );
-      if (get().currentTrack?.id !== track.id) return;
-      set({ resolvedBy: stream.resolvedBy ?? null });
+      if (myPlaySeq !== playRequestSeq || get().currentTrack?.id !== track.id) return;
+      if (__DEV__) {
+        console.log('[ViPER Play]', track.title, '->', stream.resolvedBy, stream.url.slice(0, 80));
+      }
+      set({
+        resolvedBy: stream.resolvedBy ?? null,
+        activeAttemptKey: stream.attemptKey ?? null,
+      });
+
+      const cacheSuffix = stream.attemptKey
+        ? stream.attemptKey.replace(/[^a-zA-Z0-9_-]/g, '_')
+        : get().preferredQuality;
 
       await ViperAudio.loadAndPlay({
         url: stream.url,
         headers: stream.headers,
-        cacheKey: `${track.id}_${get().preferredQuality}`,
+        cacheKey: `${track.id}_${cacheSuffix}`,
         title: track.title,
         artist: track.artist,
         album: track.album,
@@ -185,9 +242,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         startMs,
       });
     } catch (err) {
+      if (myPlaySeq !== playRequestSeq) return;
+      const msg = err instanceof Error ? err.message : '播放解析失败';
+      if (__DEV__) {
+        console.warn('[ViPER Play Error]', msg);
+      }
       set({
         playbackState: 'error',
-        errorMessage: err instanceof Error ? err.message : '播放解析失败',
+        errorMessage: msg,
       });
     }
   },

@@ -47,7 +47,23 @@ export const isNativeSandboxAvailable = Boolean(nativeSandbox);
 // Web / non-native fallback HTMLAudioElement for rapid UI previewing in browser
 let webAudioEl: HTMLAudioElement | null = null;
 let webProgressTimer: ReturnType<typeof setInterval> | null = null;
+let webPlaybackGen = 0;
 const webListeners = new Map<keyof ViperAudioEvents, Set<(...args: any[]) => void>>();
+
+function cleanupWebAudioEl(): void {
+  if (webProgressTimer) {
+    clearInterval(webProgressTimer);
+    webProgressTimer = null;
+  }
+  if (webAudioEl) {
+    webAudioEl.onended = null;
+    webAudioEl.onerror = null;
+    webAudioEl.pause();
+    webAudioEl.removeAttribute('src');
+    webAudioEl.load();
+    webAudioEl = null;
+  }
+}
 
 function emitWeb<K extends keyof ViperAudioEvents>(event: K, payload?: Parameters<ViperAudioEvents[K]>[0]) {
   const set = webListeners.get(event);
@@ -68,29 +84,57 @@ export const ViperAudio = {
       return nativeAudio.loadAndPlay(options);
     }
     if (Platform.OS === 'web' && typeof Audio !== 'undefined') {
-      if (webAudioEl) {
-        webAudioEl.pause();
-        webAudioEl.src = '';
-      }
-      if (webProgressTimer) clearInterval(webProgressTimer);
+      const myGen = ++webPlaybackGen;
+      cleanupWebAudioEl();
       emitWeb('onPlaybackState', { state: 'loading' });
+
       const el = new Audio(options.url);
       webAudioEl = el;
+      let reportedError = false;
+
       if (options.startMs && options.startMs > 0) {
         el.currentTime = options.startMs / 1000;
       }
       el.onended = () => {
+        if (myGen !== webPlaybackGen) return;
         emitWeb('onPlaybackState', { state: 'ended' });
         emitWeb('onTrackEnded');
       };
       el.onerror = () => {
+        if (myGen !== webPlaybackGen || reportedError) return;
+        reportedError = true;
+        const code = el.error?.code;
+        const reason =
+          code === 1
+            ? '加载被中止'
+            : code === 2
+              ? '网络或防盗链拦截'
+              : code === 3
+                ? '音频解码失败'
+                : code === 4
+                  ? '音频格式不支持或链接无效 (403/404)'
+                  : 'Failed to load audio URL in web preview';
         emitWeb('onPlaybackState', { state: 'error' });
-        emitWeb('onError', { code: 'WEB_AUDIO_ERR', message: 'Failed to load audio URL in web preview' });
+        emitWeb('onError', { code: 'WEB_AUDIO_ERR', message: reason });
       };
-      await el.play();
+
+      try {
+        await el.play();
+      } catch (err) {
+        if (myGen !== webPlaybackGen) return;
+        if (!reportedError) {
+          reportedError = true;
+          const msg = err instanceof Error ? err.message : '浏览器阻止播放或音频不可用';
+          emitWeb('onPlaybackState', { state: 'error' });
+          emitWeb('onError', { code: 'WEB_AUDIO_ERR', message: msg });
+        }
+        return;
+      }
+
+      if (myGen !== webPlaybackGen) return;
       emitWeb('onPlaybackState', { state: 'playing' });
       webProgressTimer = setInterval(() => {
-        if (!webAudioEl || webAudioEl.paused) return;
+        if (myGen !== webPlaybackGen || !webAudioEl || webAudioEl.paused) return;
         emitWeb('onProgress', {
           positionMs: webAudioEl.currentTime * 1000,
           durationMs: (webAudioEl.duration || (options.durationMs ?? 0) / 1000) * 1000,
@@ -113,7 +157,12 @@ export const ViperAudio = {
     if (nativeAudio) {
       nativeAudio.resume();
     } else if (webAudioEl) {
-      void webAudioEl.play();
+      void webAudioEl.play().catch((err) => {
+        emitWeb('onError', {
+          code: 'WEB_AUDIO_ERR',
+          message: err instanceof Error ? err.message : '恢复播放失败',
+        });
+      });
       emitWeb('onPlaybackState', { state: 'playing' });
     }
   },
@@ -121,10 +170,9 @@ export const ViperAudio = {
   stop(): void {
     if (nativeAudio) {
       nativeAudio.stop();
-    } else if (webAudioEl) {
-      webAudioEl.pause();
-      webAudioEl.currentTime = 0;
-      if (webProgressTimer) clearInterval(webProgressTimer);
+    } else {
+      webPlaybackGen++;
+      cleanupWebAudioEl();
       emitWeb('onPlaybackState', { state: 'idle' });
     }
   },

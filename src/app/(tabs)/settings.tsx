@@ -672,9 +672,9 @@ export default function SettingsScreen() {
           {sandboxLogs.length === 0 ? (
             <Text style={styles.cardSub}>暂无日志</Text>
           ) : (
-            sandboxLogs.slice(0, 15).map((log) => (
-              <Text key={log.id} style={styles.logLine}>
-                [{log.time}] {log.message}
+            sandboxLogs.slice(0, 25).map((log) => (
+              <Text key={log.id} selectable style={styles.logLine}>
+                [{log.time}] ({log.scriptId}) {log.message}
               </Text>
             ))
           )}

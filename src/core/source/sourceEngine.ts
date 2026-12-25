@@ -23,6 +23,8 @@ export interface ResolvedStream {
   url: string;
   headers?: Record<string, string>;
   resolvedBy?: string;
+  attemptKey?: string;
+  qualityUsed?: QualityType;
 }
 
 const AGGREGATE_PLATFORM_ORDER = ['wy', 'kg', 'kw', 'tx'] as const;
@@ -55,18 +57,43 @@ export function getDeclaredSourceKeys(script: CustomSourceItem): string[] {
   }
 }
 
+const activeSandboxMode = new Map<string, 'fallback' | 'native'>();
+
 export async function activateSandboxScript(item: CustomSourceItem): Promise<string> {
-  if (isNativeSandboxAvailable) {
-    return LxSourceSandbox.loadScript(item.id, item.scriptCode);
+  // Prefer JS/Hermes sandbox first (full CryptoJS/AES/Buffer/TextEncoder + zero-CORS native fetch on iOS)
+  try {
+    const res = await loadFallbackScript(item.id, item.scriptCode);
+    activeSandboxMode.set(item.id, 'fallback');
+    if (__DEV__) {
+      console.log(`[ViPER Sandbox] 激活 ${item.name} -> Hermes JS (${res.slice(0, 120)})`);
+    }
+    return res;
+  } catch (fallbackErr) {
+    if (__DEV__) {
+      console.warn(
+        `[ViPER Sandbox] Hermes 激活失败 (${item.name}):`,
+        fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)
+      );
+    }
+    if (isNativeSandboxAvailable) {
+      const res = await LxSourceSandbox.loadScript(item.id, item.scriptCode);
+      activeSandboxMode.set(item.id, 'native');
+      return res;
+    }
+    throw fallbackErr;
   }
-  return loadFallbackScript(item.id, item.scriptCode);
 }
 
 export function deactivateSandboxScript(scriptId: string): void {
-  if (isNativeSandboxAvailable) {
+  const mode = activeSandboxMode.get(scriptId);
+  activeSandboxMode.delete(scriptId);
+  if (mode === 'native' && isNativeSandboxAvailable) {
     LxSourceSandbox.disposeScript(scriptId);
   } else {
     disposeFallbackScript(scriptId);
+    if (isNativeSandboxAvailable) {
+      LxSourceSandbox.disposeScript(scriptId);
+    }
   }
 }
 
@@ -76,7 +103,8 @@ async function callSandboxRequest(
   action: string,
   info: Record<string, unknown>
 ): Promise<string> {
-  const exec = isNativeSandboxAvailable
+  const useNative = activeSandboxMode.get(scriptId) === 'native' && isNativeSandboxAvailable;
+  const exec = useNative
     ? LxSourceSandbox.callRequest(scriptId, source, action, info)
     : callFallbackRequest(scriptId, source, action, info);
 
@@ -270,13 +298,24 @@ export async function searchTracks(
   return mergeAggregateTracks(successLists);
 }
 
+const QUALITY_FALLBACK_ORDER: QualityType[] = ['flac24bit', 'flac', '320k', '128k'];
+
+function buildQualitySequence(preferred: QualityType, allowDowngrade: boolean): QualityType[] {
+  if (!allowDowngrade) return [preferred];
+  const idx = QUALITY_FALLBACK_ORDER.indexOf(preferred);
+  if (idx < 0) return [preferred, '320k', '128k'];
+  const lower = QUALITY_FALLBACK_ORDER.slice(idx);
+  return lower.length > 0 ? lower : [preferred];
+}
+
 export async function resolvePlayableStream(
   track: TrackItem,
   quality: QualityType,
   activeScripts: CustomSourceItem[],
   backend: BackendApiConfig,
   onAttemptLog?: (message: string) => void,
-  navidrome?: NavidromeConfig
+  navidrome?: NavidromeConfig,
+  skipAttemptKeys?: Set<string>
 ): Promise<ResolvedStream> {
   if (track.localPath) {
     return { url: track.localPath, resolvedBy: '本地无损文件' };
@@ -303,55 +342,69 @@ export async function resolvePlayableStream(
     ...(track.alternateCandidates ?? []),
   ];
 
+  const isRetryFailover = Boolean(skipAttemptKeys && skipAttemptKeys.size > 0);
+  const qualitiesToTry = buildQualitySequence(quality, isRetryFailover);
   const failureReasons: string[] = [];
 
-  for (const candidate of candidates) {
-    for (const script of orderedScripts) {
-      const declaredKeys = getDeclaredSourceKeys(script);
-      if (declaredKeys.length > 0 && !declaredKeys.includes(candidate.source)) {
-        continue;
-      }
+  for (const targetQuality of qualitiesToTry) {
+    for (const candidate of candidates) {
+      for (const script of orderedScripts) {
+        const attemptKey = `${script.id}:${candidate.source}:${targetQuality}`;
+        if (skipAttemptKeys?.has(attemptKey)) {
+          continue;
+        }
+        const declaredKeys = getDeclaredSourceKeys(script);
+        if (declaredKeys.length > 0 && !declaredKeys.includes(candidate.source)) {
+          continue;
+        }
 
-      try {
-        const rawRes = await callSandboxRequest(script.id, candidate.source, 'musicUrl', {
-          type: quality,
-          musicInfo: {
-            id: candidate.sourceId,
-            songmid: candidate.sourceId,
-            rid: candidate.sourceId,
-            hash: candidate.sourceId,
-            ...(candidate.extraMeta ?? {}),
-            name: track.title,
-            singer: track.artist,
-            albumName: track.album,
-            interval: Math.round((track.durationMs || 0) / 1000),
-            meta: {
-              songId: candidate.sourceId,
+        try {
+          const rawRes = await callSandboxRequest(script.id, candidate.source, 'musicUrl', {
+            type: targetQuality,
+            musicInfo: {
+              id: candidate.sourceId,
+              songmid: candidate.sourceId,
+              rid: candidate.sourceId,
+              hash: candidate.sourceId,
+              ...(candidate.extraMeta ?? {}),
+              name: track.title,
+              singer: track.artist,
               albumName: track.album,
+              interval: Math.round((track.durationMs || 0) / 1000),
+              meta: {
+                songId: candidate.sourceId,
+                albumName: track.album,
+              },
             },
-          },
-        });
-        const parsed = JSON.parse(rawRes) as
-          | string
-          | { url?: string; headers?: Record<string, string> };
-        if (typeof parsed === 'string' && parsed.startsWith('http')) {
-          const via = `${script.name} (${candidate.source.toUpperCase()})`;
-          onAttemptLog?.(`解析成功 -> ${via}`);
-          return { url: parsed, resolvedBy: via };
+          });
+          const parsed = JSON.parse(rawRes) as
+            | string
+            | { url?: string; headers?: Record<string, string> };
+          if (typeof parsed === 'string' && parsed.startsWith('http')) {
+            const via = `${script.name} (${candidate.source.toUpperCase()} · ${targetQuality})`;
+            onAttemptLog?.(`解析成功 -> ${via}`);
+            return { url: parsed, resolvedBy: via, attemptKey, qualityUsed: targetQuality };
+          }
+          if (parsed && typeof parsed === 'object' && parsed.url) {
+            const via = `${script.name} (${candidate.source.toUpperCase()} · ${targetQuality})`;
+            onAttemptLog?.(`解析成功 -> ${via}`);
+            return {
+              url: parsed.url,
+              headers: parsed.headers,
+              resolvedBy: via,
+              attemptKey,
+              qualityUsed: targetQuality,
+            };
+          }
+          const reason = `${script.name}[${candidate.source}/${targetQuality}]: 未返回有效链接`;
+          failureReasons.push(reason);
+          onAttemptLog?.(`跳过 ${reason}`);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const reason = `${script.name}[${candidate.source}/${targetQuality}]: ${msg}`;
+          failureReasons.push(reason);
+          onAttemptLog?.(`失败 ${reason}`);
         }
-        if (parsed && typeof parsed === 'object' && parsed.url) {
-          const via = `${script.name} (${candidate.source.toUpperCase()})`;
-          onAttemptLog?.(`解析成功 -> ${via}`);
-          return { url: parsed.url, headers: parsed.headers, resolvedBy: via };
-        }
-        const reason = `${script.name}[${candidate.source}]: 未返回有效链接`;
-        failureReasons.push(reason);
-        onAttemptLog?.(`跳过 ${reason}`);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const reason = `${script.name}[${candidate.source}]: ${msg}`;
-        failureReasons.push(reason);
-        onAttemptLog?.(`失败 ${reason}`);
       }
     }
   }

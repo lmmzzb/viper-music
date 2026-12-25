@@ -141,9 +141,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       };
       if (isNativeSandboxAvailable) {
         LxSourceSandbox.addLogListener(logHandler);
-      } else {
-        addFallbackSandboxLogListener(logHandler);
       }
+      addFallbackSandboxLogListener(logHandler);
     }
 
     const [playlists, favIds, recentHistory, localTracks, customSources] = await Promise.all([
@@ -664,6 +663,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   appendSandboxLog(scriptId, message) {
+    if (__DEV__) {
+      console.log(`[ViPER:${scriptId}] ${message}`);
+    }
     const now = new Date();
     const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
     const entry: SandboxLogEntry = {

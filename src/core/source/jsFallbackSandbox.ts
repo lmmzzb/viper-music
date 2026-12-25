@@ -131,11 +131,9 @@ export function loadFallbackScript(scriptId: string, scriptCode: string): Promis
             }
           }
         } else if (options.form && typeof options.form === 'object') {
-          const params = new URLSearchParams();
-          for (const [k, v] of Object.entries(options.form as Record<string, unknown>)) {
-            params.append(k, String(v));
-          }
-          body = params.toString();
+          body = Object.entries(options.form as Record<string, unknown>)
+            .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
+            .join('&');
           if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
             headers['Content-Type'] = 'application/x-www-form-urlencoded';
           }
@@ -164,9 +162,14 @@ export function loadFallbackScript(scriptId: string, scriptCode: string): Promis
               // keep raw text
             }
             const respHeaders: Record<string, string> = {};
-            res.headers.forEach((v, k) => {
-              respHeaders[k] = v;
-            });
+            if (res.headers && typeof res.headers.forEach === 'function') {
+              res.headers.forEach((v, k) => {
+                respHeaders[k] = v;
+              });
+            }
+            if (!res.ok) {
+              emitLog(scriptId, `[HTTP ${res.status}] ${safeHost(url)}`);
+            }
             const respObj = {
               statusCode: res.status,
               headers: respHeaders,
@@ -206,7 +209,35 @@ export function loadFallbackScript(scriptId: string, scriptCode: string): Promis
       from: bufferFrom,
       isBuffer: (x: unknown) => x instanceof Uint8Array,
       alloc: (n: number) => new Uint8Array(Math.max(0, n)),
+      concat: (list: Uint8Array[]) => {
+        const total = list.reduce((sum, a) => sum + a.length, 0);
+        const out = new Uint8Array(total);
+        let offset = 0;
+        for (const a of list) {
+          out.set(a, offset);
+          offset += a.length;
+        }
+        return out;
+      },
     };
+
+    const TextEncoderShim =
+      typeof TextEncoder !== 'undefined'
+        ? TextEncoder
+        : class {
+            encode(input = '') {
+              return utf8ToBytes(String(input));
+            }
+          };
+
+    const TextDecoderShim =
+      typeof TextDecoder !== 'undefined'
+        ? TextDecoder
+        : class {
+            decode(input?: Uint8Array) {
+              return input ? bytesToUtf8(input) : '';
+            }
+          };
 
     const btoaPoly = (str: string) => bytesToBase64(utf8ToBytes(String(str)));
     const atobPoly = (b64: string) => bytesToUtf8(base64ToBytes(String(b64)));
@@ -236,8 +267,8 @@ export function loadFallbackScript(scriptId: string, scriptCode: string): Promis
       URLSearchParams: typeof URLSearchParams !== 'undefined' ? URLSearchParams : undefined,
       Uint8Array,
       ArrayBuffer,
-      TextEncoder: typeof TextEncoder !== 'undefined' ? TextEncoder : undefined,
-      TextDecoder: typeof TextDecoder !== 'undefined' ? TextDecoder : undefined,
+      TextEncoder: TextEncoderShim,
+      TextDecoder: TextDecoderShim,
       Promise,
       JSON,
       Object,
@@ -277,6 +308,9 @@ export function loadFallbackScript(scriptId: string, scriptCode: string): Promis
         'Buffer',
         'btoa',
         'atob',
+        'fetch',
+        'TextEncoder',
+        'TextDecoder',
         `"use strict";\n${scriptCode}`
       ) as (
         g: unknown,
@@ -286,7 +320,10 @@ export function loadFallbackScript(scriptId: string, scriptCode: string): Promis
         c: unknown,
         buf: unknown,
         b64e: unknown,
-        b64d: unknown
+        b64d: unknown,
+        f: unknown,
+        te: unknown,
+        td: unknown
       ) => void;
 
       runner(
@@ -297,7 +334,10 @@ export function loadFallbackScript(scriptId: string, scriptCode: string): Promis
         sandboxConsole,
         bufferPolyfill,
         btoaPoly,
-        atobPoly
+        atobPoly,
+        sandboxFetch,
+        TextEncoderShim,
+        TextDecoderShim
       );
     } catch (err) {
       finish(err instanceof Error ? err : new Error(String(err)));
